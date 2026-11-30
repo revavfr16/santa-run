@@ -98,7 +98,9 @@ export default function Card({
   const raise = () => setDetent((at) => (at === 'min' ? 'peek' : 'open'));
   const lower = () => setDetent((at) => (at === 'open' ? 'peek' : 'min'));
   const [shared, setShared] = useState(false);
-  const swipe = useRef(null);
+  const topRef = useRef(null);
+  const detentNow = useRef(detent);
+  detentNow.current = detent;
   const [title, detail] = headline({ phase, run, next, now, santa, roadName, unreachable });
   const passed = nights.some((night) => night.tonight && night.state === 'passed');
   const askForDonation = phase === 'done' || phase === 'over' || passed;
@@ -129,21 +131,64 @@ export default function Card({
     }
   };
 
-  // A swipe up or down on the top of the card opens or closes it.
-  const onTouchStart = (event) => {
-    swipe.current = event.touches[0].clientY;
-  };
-  const onTouchEnd = (event) => {
-    if (swipe.current == null) return;
-    const moved = event.changedTouches[0].clientY - swipe.current;
-    swipe.current = null;
-    if (moved < -40) raise();
-    if (moved > 40) lower();
-  };
+  // Dragging the top of the card up or down opens or closes it. The card
+  // follows the finger, and the browser is kept from treating the drag as
+  // its own gesture (on a phone, a pull down would reload the page).
+  useEffect(() => {
+    const top = topRef.current;
+    const card = cardRef.current;
+    if (!top || !card) return undefined;
+    let from = null;
+    const settle = () => {
+      card.style.transform = '';
+      requestAnimationFrame(() => {
+        card.style.transition = '';
+      });
+    };
+    const start = (event) => {
+      from = event.touches[0].clientY;
+      card.style.transition = 'none';
+    };
+    const move = (event) => {
+      if (from == null) return;
+      event.preventDefault();
+      const moved = event.touches[0].clientY - from;
+      // Down, it comes with the finger. Up, or down when already minimised,
+      // there is nothing more to reveal until release, so it only gives a little.
+      const free = moved > 0 && detentNow.current !== 'min';
+      card.style.transform = `translateY(${free ? moved : moved / 4}px)`;
+    };
+    const end = (event) => {
+      if (from == null) return;
+      const moved = event.changedTouches[0].clientY - from;
+      from = null;
+      const changes = moved < -24 ? detentNow.current !== 'open' : moved > 24 && detentNow.current !== 'min';
+      // Snap straight to a new position; ease back to the old one.
+      if (!changes) card.style.transition = '';
+      if (moved < -24) setDetent((at) => (at === 'min' ? 'peek' : 'open'));
+      if (moved > 24) setDetent((at) => (at === 'open' ? 'peek' : 'min'));
+      settle();
+    };
+    const cancel = () => {
+      from = null;
+      card.style.transition = '';
+      settle();
+    };
+    top.addEventListener('touchstart', start, { passive: true });
+    top.addEventListener('touchmove', move, { passive: false });
+    top.addEventListener('touchend', end);
+    top.addEventListener('touchcancel', cancel);
+    return () => {
+      top.removeEventListener('touchstart', start);
+      top.removeEventListener('touchmove', move);
+      top.removeEventListener('touchend', end);
+      top.removeEventListener('touchcancel', cancel);
+    };
+  }, [cardRef]);
 
   return (
     <main ref={cardRef} className={`card is-${detent}`}>
-      <div className="card-top" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+      <div className="card-top" ref={topRef}>
         <button
           type="button"
           className="card-handle"

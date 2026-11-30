@@ -8,6 +8,12 @@ mapboxgl.accessToken = MAPBOX_TOKEN;
 
 const LIGHTS = '#FFD95A';
 const MARGIN = 56;
+// Styles with their own lighting (Mapbox Standard at dusk or night) dim
+// anything that doesn't glow. The route is a string of lights, so it glows.
+const LIT = { 'line-emissive-strength': 1 };
+// Falling snow, when the style has it, at every zoom. By default it only
+// appears once zoomed in close, and the page opens zoomed out on the whole route.
+const SNOW_DENSITY = 0.6;
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const lineFeature = (coordinates) => ({
@@ -84,6 +90,8 @@ export default function MapView({
           instance.setLayoutProperty(layer.id, 'visibility', 'none');
         }
       });
+      const snow = instance.getSnow?.();
+      if (snow) instance.setSnow(reducedMotion() ? null : { ...snow, density: SNOW_DENSITY });
       setReady(true);
     });
     // Say the map can't load only while nothing has loaded. One refused tile
@@ -131,20 +139,30 @@ export default function MapView({
     const instance = map.current;
     if (!ready || !instance) return;
     if (!instance.getSource('driven')) {
+      // Road names, read from Mapbox's street data whatever style is drawn on top.
+      // The layer is there to be asked about, not seen.
+      instance.addSource('road-names', { type: 'vector', url: 'mapbox://mapbox.mapbox-streets-v8' });
+      instance.addLayer({
+        id: 'road-names',
+        type: 'line',
+        source: 'road-names',
+        'source-layer': 'road',
+        paint: { 'line-width': 12, 'line-opacity': 0.01 },
+      });
       instance.addSource('driven', { type: 'geojson', data: lineFeature([]) });
       instance.addLayer({
         id: 'driven-glow',
         type: 'line',
         source: 'driven',
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': LIGHTS, 'line-width': 14, 'line-blur': 10, 'line-opacity': 0.500 },
+        paint: { 'line-color': LIGHTS, 'line-width': 14, 'line-blur': 10, 'line-opacity': 0.500, ...LIT },
       });
       instance.addLayer({
         id: 'driven',
         type: 'line',
         source: 'driven',
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#FFFFFF', 'line-width': 3.500 },
+        paint: { 'line-color': '#FFFFFF', 'line-width': 3.500, ...LIT },
       });
     }
     routes.forEach((route) => {
@@ -157,7 +175,7 @@ export default function MapView({
             type: 'line',
             source: id,
             layout: { 'line-cap': 'round', 'line-join': 'round' },
-            paint: { 'line-color': LIGHTS, 'line-width': 5, 'line-dasharray': [0, 2] },
+            paint: { 'line-color': LIGHTS, 'line-width': 5, 'line-dasharray': [0, 2], ...LIT },
           },
           'driven-glow'
         );
@@ -230,15 +248,21 @@ export default function MapView({
     const read = () => {
       const { x, y } = instance.project([santa.lng, santa.lat]);
       const road = instance
-        .queryRenderedFeatures([
-          [x - 10, y - 10],
-          [x + 10, y + 10],
-        ])
-        .find((feature) => feature.sourceLayer === 'road' && feature.properties?.name);
+        .queryRenderedFeatures(
+          [
+            [x - 10, y - 10],
+            [x + 10, y + 10],
+          ],
+          { layers: ['road-names'] }
+        )
+        .find((feature) => feature.properties?.name);
       if (road) handlers.current.onRoadName?.(road.properties.name);
     };
-    instance.once('idle', read);
-    return () => instance.off('idle', read);
+    // Not on the map's "idle": with snow falling it is never idle. Ask now,
+    // and once more when the tiles around him have had time to arrive.
+    read();
+    const again = setTimeout(read, 1500);
+    return () => clearTimeout(again);
   }, [ready, santa]);
 
   // The person's pin, which they can also drag along to a better spot.
